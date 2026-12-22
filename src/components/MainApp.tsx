@@ -16,8 +16,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { signInAnonymously } from 'firebase/auth';
-import { addDoc, collection, deleteDoc, doc, getDocs, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { AlertCircle, ArrowDown, ArrowUp, BarChart3, Bot, BrainCircuit, CheckCircle, ChevronDown, ChevronRight, ClipboardList, Code, Database, FileText, Film, Globe, Grid, Image, Info, Key, Layout, Leaf, LogOut, Monitor, MoreHorizontal, Notebook, Save, Star, User as UserIcon, Users, Wrench } from 'lucide-react';
+import { addDoc, collection, deleteDoc, doc, getDocs, onSnapshot, orderBy, query, serverTimestamp, Timestamp, updateDoc, where } from 'firebase/firestore';
+import { AlertCircle, ArrowDown, ArrowUp, BarChart3, Bot, BrainCircuit, CheckCircle, ChevronDown, ChevronRight, ClipboardList, Code, Database, FileText, Film, Globe, Grid, Image, Info, Key, Layout, Leaf, LogOut, Monitor, MoreHorizontal, Notebook, Save, Search, Star, User as UserIcon, Users, Wrench, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 
 // Imports
@@ -31,7 +31,11 @@ import ToolRenderer from '@/components/Shared/ToolRenderer';
 import { Category, Group, Role, Tool, User } from '@/types';
 import { MemberSelector, PermissionSelector } from './Shared/Selectors';
 
-type ActiveTab = 'dashboard' | 'admin-cats' | 'admin-tools' | 'admin-groups' | 'admin-users';
+type ActiveTab = 'dashboard' | 'online-users' | 'admin-cats' | 'admin-tools' | 'admin-groups' | 'admin-users';
+
+// 使用者心跳間隔與在線判定門檻（毫秒）
+const PRESENCE_HEARTBEAT_MS = 30_000;
+const PRESENCE_ONLINE_WINDOW_MS = 90_000;
 
 const TOOL_ICONS: { key: string; label: string; icon: React.ElementType }[] = [
     { key: 'notebook', label: 'NoteBookLM', icon: Notebook },
@@ -56,6 +60,26 @@ const getToolIcon = (tool: Tool) => {
     if (found) return found.icon;
     return tool.type === 'url' || tool.type === 'url_new_tab' ? Globe : Code;
 };
+
+const getLastSeenMs = (user: User): number | null => {
+    const ts = user.lastSeenAt;
+    if (!ts) return null;
+    if (typeof ts.toMillis === 'function') return ts.toMillis();
+    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+    return null;
+};
+
+const formatLastSeen = (user: User, now: number): string => {
+    const ms = getLastSeenMs(user);
+    if (!ms) return '尚無上線紀錄';
+    const diffSec = Math.max(0, Math.floor((now - ms) / 1000));
+    if (diffSec < 60) return '剛剛';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分鐘前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小時前`;
+    return new Date(ms).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const roleLabel = (role: Role) => role === 'admin' ? '管理員' : role === 'powerUser' ? '高階使用者' : '一般使用者';
 
 const SortableToolItem = ({ id, tool, handleToolClick }: { id: string, tool: Tool, handleToolClick: (tool: Tool) => void }) => {
     const {
@@ -100,6 +124,8 @@ export default function MainApp() {
     const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
     const [darkMode, setDarkMode] = useState(false);
     const [selectedTool, setSelectedTool] = useState<Tool | null>(null);
+    const [toolSearch, setToolSearch] = useState('');
+    const [nowTick, setNowTick] = useState(() => Date.now());
     const [loading, setLoading] = useState(true);
 
     // Data
@@ -279,6 +305,27 @@ export default function MainApp() {
         const u3 = sub('groups', setAllGroups, 'name');
         return () => { unsubCat(); u1(); u2(); u3(); };
     }, [currentUser]);
+
+    // 在線狀態心跳：定期更新自己使用者文件的 lastSeenAt，不更動登入或資料庫權限設定
+    useEffect(() => {
+        if (!currentUser) return;
+        const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', currentUser.id);
+        const heartbeat = () => {
+            updateDoc(userRef, { lastSeenAt: serverTimestamp() }).catch(e => console.error('Failed to update presence', e));
+        };
+        heartbeat();
+        const timer = setInterval(heartbeat, PRESENCE_HEARTBEAT_MS);
+        const onVisible = () => { if (document.visibilityState === 'visible') heartbeat(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentUser?.id]);
+
+    // 定期刷新時間，讓在線狀態能自動過期
+    useEffect(() => {
+        const timer = setInterval(() => setNowTick(Date.now()), 15_000);
+        return () => clearInterval(timer);
+    }, []);
 
     useEffect(() => {
         if (sortedCategories.length > 0 && !initialExpandDone) {
@@ -496,6 +543,50 @@ export default function MainApp() {
         return item.allowedGroups?.some((gid: string) => currentUserGroupIds.includes(gid));
     };
 
+    const isOnline = (user: User) => {
+        if (currentUser && user.id === currentUser.id) return true;
+        const ms = getLastSeenMs(user);
+        return ms !== null && (nowTick - ms) <= PRESENCE_ONLINE_WINDOW_MS;
+    };
+
+    const onlineUsers = useMemo(
+        () => allUsers.filter(u => isOnline(u)).sort((a, b) => (getLastSeenMs(b) || 0) - (getLastSeenMs(a) || 0)),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [allUsers, nowTick, currentUser?.id]
+    );
+
+    const offlineUsers = useMemo(
+        () => allUsers.filter(u => !isOnline(u)).sort((a, b) => (getLastSeenMs(b) || 0) - (getLastSeenMs(a) || 0)),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [allUsers, nowTick, currentUser?.id]
+    );
+
+    const canViewOnlineUsers = currentUser?.role === 'admin' || currentUser?.role === 'powerUser';
+
+    const normalizedToolSearch = toolSearch.trim().toLowerCase();
+    const searchResults = useMemo(() => {
+        if (!normalizedToolSearch) return [];
+        return tools.filter(tool => {
+            if (!canSee(tool) || (tool.enabled ?? true) === false) return false;
+            const category = categories.find(c => c.id === tool.categoryId);
+            if (category && !canSee(category)) return false;
+            const iconLabel = TOOL_ICONS.find(i => i.key === tool.icon)?.label || '';
+            const haystack = [tool.name, category?.name || '', category?.description || '', iconLabel].join(' ').toLowerCase();
+            return normalizedToolSearch.split(/\s+/).every(keyword => haystack.includes(keyword));
+        }).sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tools, categories, normalizedToolSearch, currentUser, currentUserGroupIds]);
+
+    const handleLogout = async () => {
+        if (currentUser) {
+            try {
+                await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', currentUser.id), { lastSeenAt: Timestamp.fromMillis(Date.now() - PRESENCE_ONLINE_WINDOW_MS - 1000) });
+            } catch (e) { console.error('Failed to clear presence', e); }
+        }
+        setCurrentUser(null);
+        localStorage.removeItem('userSession');
+    };
+
     const toggleDarkMode = () => {
         const newMode = !darkMode;
         setDarkMode(newMode);
@@ -550,6 +641,7 @@ export default function MainApp() {
                 </div>
                 <nav className="flex-1 space-y-2">
                     <NavButton active={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} icon={Grid} label="App 商店" />
+                    {canViewOnlineUsers && <NavButton active={activeTab === 'online-users'} onClick={() => setActiveTab('online-users')} icon={Users} label={`目前使用者 (${onlineUsers.length} 在線)`} />}
                     {(currentUser.role === 'admin' || currentUser.role === 'powerUser') && <>
                         <div className="text-xs font-bold text-gray-400 mt-6 mb-2 px-4 uppercase">後台管理</div>
                         <NavButton active={activeTab === 'admin-cats'} onClick={() => setActiveTab('admin-cats')} icon={Layout} label="類別管理" />
@@ -563,16 +655,59 @@ export default function MainApp() {
                     </>}
                 </nav>
                 <button onClick={() => setIsPwdModalOpen(true)} className="mt-auto flex items-center gap-3 p-3 rounded-2xl hover:bg-white dark:hover:bg-gray-700 text-[#7f7a6d] dark:text-gray-400 font-bold"><Key size={20} /> 變更密碼</button>
-                <button onClick={() => { setCurrentUser(null); localStorage.removeItem('userSession'); }} className="flex items-center gap-3 p-3 rounded-2xl hover:bg-red-100 text-red-500 font-bold"><LogOut size={20} /> 登出</button>
+                <button onClick={handleLogout} className="flex items-center gap-3 p-3 rounded-2xl hover:bg-red-100 text-red-500 font-bold"><LogOut size={20} /> 登出</button>
             </div>
 
             {/* Main Content */}
             <div className="flex-1 flex flex-col h-full overflow-hidden p-4 md:p-8">
-                <h1 className="text-2xl md:text-3xl font-bold mb-6 text-[#5e5a52] dark:text-white">
-                    {activeTab === 'dashboard' ? 'App Store' : '管理後台'}
-                </h1>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+                    <h1 className="text-2xl md:text-3xl font-bold text-[#5e5a52] dark:text-white">
+                        {activeTab === 'dashboard' ? 'App Store' : activeTab === 'online-users' ? '目前使用者' : '管理後台'}
+                    </h1>
+                    {canViewOnlineUsers && (
+                        <button onClick={() => setActiveTab('online-users')} className="flex items-center gap-2 bg-white dark:bg-[#2d3748] px-4 py-2 rounded-full shadow-sm font-bold text-sm text-[#5e5a52] dark:text-gray-200 hover:scale-105 transition">
+                            <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
+                            目前 {onlineUsers.length} 人在線
+                        </button>
+                    )}
+                </div>
 
                 {activeTab === 'dashboard' && (
+                    <>
+                    <div className="relative mb-4 shrink-0">
+                        <Search size={20} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
+                        <input
+                            value={toolSearch}
+                            onChange={e => setToolSearch(e.target.value)}
+                            placeholder="搜尋工具（名稱、分類或關鍵字）"
+                            className="w-full bg-white dark:bg-[#2d3748] rounded-full shadow-sm py-3 pl-12 pr-12 font-bold text-[#5e5a52] dark:text-gray-200 placeholder:text-gray-400 outline-none focus:ring-2 focus:ring-[#68c9bc]"
+                        />
+                        {toolSearch && (
+                            <button onClick={() => setToolSearch('')} aria-label="清除搜尋" className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400">
+                                <X size={18} />
+                            </button>
+                        )}
+                    </div>
+                    {normalizedToolSearch ? (
+                        <div className="overflow-y-auto custom-scrollbar pb-20">
+                            <p className="text-sm font-bold text-gray-500 dark:text-gray-400 mb-3">搜尋「{toolSearch.trim()}」共 {searchResults.length} 個工具</p>
+                            {searchResults.length === 0 ? (
+                                <div className="bg-white/60 dark:bg-[#2d3748]/60 rounded-3xl p-8 text-center font-bold text-gray-500 dark:text-gray-400">找不到符合的工具，換個關鍵字試試</div>
+                            ) : (
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                    {searchResults.map(tool => (
+                                        <button key={tool.id} onClick={() => handleToolClick(tool)} className="bg-white dark:bg-[#1a202c] p-4 rounded-xl shadow cursor-pointer hover:scale-105 transition flex flex-col items-center">
+                                            <div className="w-12 h-12 bg-green-50 rounded-lg flex items-center justify-center mb-2">
+                                                {React.createElement(getToolIcon(tool), { className: 'text-[#68c9bc]', size: 24 })}
+                                            </div>
+                                            <span className="font-bold text-sm dark:text-gray-200">{tool.name}</span>
+                                            <span className="text-xs text-gray-400 mt-1">{categories.find(c => c.id === tool.categoryId)?.name || '未分類'}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    ) : (
                     <DndContext
                         sensors={sensors}
                         collisionDetection={closestCenter}
@@ -615,6 +750,56 @@ export default function MainApp() {
                             })}
                         </div>
                     </DndContext>
+                    )}
+                    </>
+                )}
+
+                {/* 目前使用者 */}
+                {activeTab === 'online-users' && canViewOnlineUsers && (
+                    <div className="space-y-6 overflow-y-auto custom-scrollbar pb-20">
+                        <section>
+                            <h2 className="font-bold text-lg dark:text-white mb-3 flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" /> 目前在線（{onlineUsers.length} 人）</h2>
+                            {onlineUsers.length === 0 ? (
+                                <div className="bg-white/60 dark:bg-[#2d3748]/60 rounded-3xl p-6 font-bold text-gray-500 dark:text-gray-400">目前沒有使用者在線</div>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                                    {onlineUsers.map(user => (
+                                        <div key={user.id} className="bg-white dark:bg-[#2d3748] rounded-3xl shadow-sm p-4 flex items-center gap-3">
+                                            <div className="relative shrink-0">
+                                                <div className={`w-12 h-12 rounded-full flex items-center justify-center text-white font-bold ${user.role === 'admin' ? 'bg-[#e8b15d]' : user.role === 'powerUser' ? 'bg-blue-600' : 'bg-[#68c9bc]'}`}>{(user.description || user.username).slice(0, 1)}</div>
+                                                <span className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-green-500 border-2 border-white dark:border-[#2d3748]" />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className="font-bold dark:text-white truncate">{user.description || user.username}{currentUser && user.id === currentUser.id ? '（我）' : ''}</div>
+                                                <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{user.username} · {roleLabel(user.role)}</div>
+                                                <div className="text-xs text-green-600 font-bold">在線中 · 最後活動 {formatLastSeen(user, nowTick)}</div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </section>
+                        <section>
+                            <h2 className="font-bold text-lg dark:text-white mb-3">其他使用者（{offlineUsers.length} 人）</h2>
+                            <div className="bg-white/60 dark:bg-[#2d3748]/60 rounded-3xl shadow-sm divide-y divide-gray-100 dark:divide-gray-700">
+                                {offlineUsers.map(user => (
+                                    <div key={user.id} className="p-4 flex items-center gap-3">
+                                        <div className="relative shrink-0">
+                                            <div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold bg-gray-300 dark:bg-gray-600">{(user.description || user.username).slice(0, 1)}</div>
+                                            <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-gray-300 border-2 border-white dark:border-[#2d3748]" />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="font-bold dark:text-white truncate">{user.description || user.username}</div>
+                                            <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{user.username} · {roleLabel(user.role)}{user.enabled === false ? ' · 已停用' : ''}</div>
+                                        </div>
+                                        <div className="text-xs text-gray-400 font-bold shrink-0">最後上線 {formatLastSeen(user, nowTick)}</div>
+                                    </div>
+                                ))}
+                                {offlineUsers.length === 0 && <div className="p-6 font-bold text-gray-500 dark:text-gray-400">所有使用者都在線</div>}
+                            </div>
+                            <p className="text-xs text-gray-400 mt-3">在線判定：使用者開啟網站期間每 30 秒更新一次活動時間，90 秒內有活動視為在線；同一帳號在多台裝置登入時共用同一個狀態。</p>
+                        </section>
+                    </div>
                 )}
 
                 {/* Admin Views */}
@@ -628,6 +813,14 @@ export default function MainApp() {
                             { label: '密碼', key: 'password' },
                             { label: '描述', key: 'description' },
                             { label: '角色', key: 'role' },
+                            {
+                                label: '最近上線',
+                                key: 'lastSeenAt',
+                                render: (_v, item) => isOnline(item)
+                                    ? <span className="text-green-600 font-bold flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-green-500" />在線中</span>
+                                    : <span className="text-gray-400">{formatLastSeen(item, nowTick)}</span>,
+                                getValue: (_v, item) => isOnline(item) ? '在線中' : formatLastSeen(item, nowTick),
+                            },
                             {
                                 label: '啟用狀態',
                                 key: 'enabled',

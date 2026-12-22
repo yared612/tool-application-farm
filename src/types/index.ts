@@ -14,6 +14,7 @@ export interface User extends BaseEntity {
   description?: string;
   role: Role;
   enabled?: boolean;
+  lastSeenAt?: Timestamp;
 }
 
 export interface Group extends BaseEntity {
