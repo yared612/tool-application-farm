@@ -119,6 +119,13 @@ const NavButton = ({ active, onClick, icon: Icon, label }: any) => (
     </button>
 );
 
+// Mobile Nav Button Component（手機版沒有左側欄，用橫向捲動導覽列）
+const MobileNavButton = ({ active, onClick, icon: Icon, label }: any) => (
+    <button onClick={onClick} className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-full font-bold text-sm transition-all ${active ? 'bg-[#68c9bc] text-white shadow-md' : 'bg-white dark:bg-[#2d3748] text-[#7f7a6d] dark:text-gray-300 shadow-sm'}`}>
+        <Icon size={16} className="shrink-0" /><span>{label}</span>
+    </button>
+);
+
 export default function MainApp() {
     const [currentUser, setCurrentUser] = useState<User | null>(null);
     const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -639,7 +646,7 @@ export default function MainApp() {
                     </div>
                     <div><div className="font-bold text-[#5e5a52] dark:text-white">{currentUser.username}</div><div className="text-xs text-gray-500 uppercase">{currentUser.role}</div></div>
                 </div>
-                <nav className="flex-1 space-y-2">
+                <nav className="flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-2 pr-1">
                     <NavButton active={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} icon={Grid} label="App 商店" />
                     {canViewOnlineUsers && <NavButton active={activeTab === 'online-users'} onClick={() => setActiveTab('online-users')} icon={Users} label={`目前使用者 (${onlineUsers.length} 在線)`} />}
                     {(currentUser.role === 'admin' || currentUser.role === 'powerUser') && <>
@@ -660,6 +667,21 @@ export default function MainApp() {
 
             {/* Main Content */}
             <div className="flex-1 flex flex-col h-full overflow-hidden p-4 md:p-8">
+                {/* 手機版導覽列：左側欄在手機上隱藏，入口改放這裡橫向捲動 */}
+                <div className="md:hidden flex gap-2 overflow-x-auto custom-scrollbar pb-3 mb-1 shrink-0">
+                    <MobileNavButton active={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} icon={Grid} label="App 商店" />
+                    {canViewOnlineUsers && <MobileNavButton active={activeTab === 'online-users'} onClick={() => setActiveTab('online-users')} icon={Users} label={`目前使用者 (${onlineUsers.length})`} />}
+                    {(currentUser.role === 'admin' || currentUser.role === 'powerUser') && <>
+                        <MobileNavButton active={activeTab === 'admin-cats'} onClick={() => setActiveTab('admin-cats')} icon={Layout} label="類別管理" />
+                        <MobileNavButton active={activeTab === 'admin-tools'} onClick={() => setActiveTab('admin-tools')} icon={Code} label="工具上架" />
+                    </>}
+                    {currentUser.role === 'admin' && <>
+                        <MobileNavButton active={activeTab === 'admin-groups'} onClick={() => setActiveTab('admin-groups')} icon={Users} label="群組管理" />
+                        <MobileNavButton active={activeTab === 'admin-users'} onClick={() => setActiveTab('admin-users')} icon={UserIcon} label="人員名冊" />
+                    </>}
+                    <MobileNavButton active={false} onClick={() => setIsPwdModalOpen(true)} icon={Key} label="變更密碼" />
+                    <MobileNavButton active={false} onClick={handleLogout} icon={LogOut} label="登出" />
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
                     <h1 className="text-2xl md:text-3xl font-bold text-[#5e5a52] dark:text-white">
                         {activeTab === 'dashboard' ? 'App Store' : activeTab === 'online-users' ? '目前使用者' : '管理後台'}
